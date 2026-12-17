@@ -49,9 +49,10 @@ namespace BeatSaberCinema.Patches
 					return;
 				}
 
-				// "Force Big Mirror" takes priority over the mapper's environment, the video config's environment
-				// and the player's own environment override, so every map with a video uses Big Mirror
-				if (!SettingsStore.Instance.OverrideEnvironment)
+				// Preserve mapper-authored stage layouts even when Force Big Mirror is on.
+				bool preserveStage = SettingsStore.Instance.OverrideEnvironment && video.IsOfficialConfig && video.EnvironmentModified;
+				if (preserveStage) Log.Info("Cinema mapper fix: preserving custom stage instead of forcing Big Mirror");
+				if (!SettingsStore.Instance.OverrideEnvironment || preserveStage)
 				{
 					if (video.environmentName != null)
 					{
