@@ -34,11 +34,23 @@ namespace BeatSaberCinema
             }
         }
 
-        [UIValue("override-environment")]
-        public bool OverrideEnvironment
+        [UIValue("environment-modes")] [UsedImplicitly]
+        private readonly List<object> _environmentModes = new List<object>
         {
-	        get => SettingsStore.Instance.OverrideEnvironment;
-	        set => SettingsStore.Instance.OverrideEnvironment = value;
+            "Default", "Smart Big Mirror", "Force Big Mirror"
+        };
+
+        [UIValue("override-environment")]
+        public string EnvironmentMode
+        {
+            get => (string)_environmentModes[SettingsStore.Instance.OverrideEnvironment switch
+            {
+                false => 0, true => 2, null => 1
+            }];
+            set => SettingsStore.Instance.OverrideEnvironment = _environmentModes.IndexOf(value) switch
+            {
+                0 => false, 2 => true, _ => (bool?)null
+            };
         }
 
         [UIValue("disable-custom-platforms")]

@@ -49,9 +49,23 @@ namespace BeatSaberCinema.Patches
 					return;
 				}
 
-				// "Force Big Mirror" takes priority over the mapper's environment, the video config's environment
-				// and the player's own environment override, so every map with a video uses Big Mirror
-				if (!SettingsStore.Instance.OverrideEnvironment)
+				var mode = SettingsStore.Instance.OverrideEnvironment;
+				bool preserveStage = false;
+				if (mode == null && video.IsOfficialConfig && !beatmapLevel.hasPrecalculatedData)
+				{
+					try
+					{
+						preserveStage = InstalledMods.Chroma && CinemaStageDetector.UsesScreen(
+							VideoLoader.GetLevelPath(beatmapLevel), beatmapKey.beatmapCharacteristic.serializedName,
+							beatmapKey.difficulty.ToString());
+					}
+					catch (Exception error)
+					{
+						Log.Warn($"Cinema stage detection failed, using Big Mirror: {error.Message}");
+					}
+				}
+
+				if (mode == false || preserveStage)
 				{
 					if (video.environmentName != null)
 					{
@@ -64,13 +78,13 @@ namespace BeatSaberCinema.Patches
 						}
 					}
 
-					if (video.EnvironmentModified)
+					if (video.EnvironmentModified || preserveStage)
 					{
 						Log.Debug("Environment is modified, disabling environment override");
 						overrideEnvironmentSettings = null!;
 					}
 
-					Log.Debug("Cinema's environment override disallowed by user");
+					if (preserveStage) Log.Info("Smart Big Mirror: preserving map environment for CinemaScreen");
 					return;
 				}
 
