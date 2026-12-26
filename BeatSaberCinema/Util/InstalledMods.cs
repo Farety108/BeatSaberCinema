@@ -14,6 +14,7 @@ namespace BeatSaberCinema
 		public static bool BeatSaberPlaylistsLib { get; } = IsModInstalled("BeatSaberPlaylistsLib", "1.7.0");
 		public static bool CustomPlatforms { get; } = IsModInstalled("CustomPlatforms");
 		public static bool MusicVideoPlayer { get; } = IsModInstalled("Music Video Player");
+		public static bool Chroma => IsModInstalled("Chroma");
 		public static bool Heck { get; } = IsModInstalled("_Heck");
 
 		private static bool IsModInstalled(string modId, string? minimumVersion = null)

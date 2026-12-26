@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using BS_Utils.Utilities;
 using IPA;
@@ -67,6 +68,7 @@ namespace BeatSaberCinema
 		public void OnEnable()
 		{
 			Enabled = true;
+			Loader.SongsLoadedEvent += ClearStageCache;
 			BSEvents.lateMenuSceneLoadedFresh += OnMenuSceneLoadedFresh;
 			_harmonyPatchController = new HarmonyPatchController();
 			ApplyHarmonyPatches();
@@ -84,11 +86,18 @@ namespace BeatSaberCinema
 			}
 		}
 
+		private static void ClearStageCache(Loader loader, ConcurrentDictionary<string, BeatmapLevel> levels)
+		{
+			CinemaStageDetector.Clear();
+		}
+
 		[OnDisable]
 		[UsedImplicitly]
 		public void OnDisable()
 		{
 			Enabled = false;
+			Loader.SongsLoadedEvent -= ClearStageCache;
+			CinemaStageDetector.Clear();
 			BSEvents.lateMenuSceneLoadedFresh -= OnMenuSceneLoadedFresh;
 			Loader.SongsLoadedEvent -= VideoLoader.IndexMaps;
 			RemoveHarmonyPatches();
