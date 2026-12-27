@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Diagnostics;
 using System.IO;
@@ -414,7 +414,7 @@ namespace BeatSaberCinema
 			SceneChanged();
 		}
 
-		private void OnMenuSceneLoadedFresh(ScenesTransitionSetupDataSO? scenesTransition)
+		private void OnMenuSceneLoadedFresh(ScenesTransitionSetupData? scenesTransition)
 		{
 			OnMenuSceneLoaded();
 			if (_settingsManager == null)

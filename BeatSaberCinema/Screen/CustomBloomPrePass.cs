@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using BS_Utils.Utilities;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace BeatSaberCinema
 {
@@ -10,7 +11,6 @@ namespace BeatSaberCinema
 	{
 		//Most cameras have their own BloomPrePass, so save one for each camera and use that when rendering the bloom for the camera
 		private readonly Dictionary<Camera, BloomPrePass?> _bloomPrePassDict = new Dictionary<Camera, BloomPrePass?>();
-		private readonly Dictionary<Camera, BloomPrePassRendererSO> _bloomPrePassRendererDict = new Dictionary<Camera, BloomPrePassRendererSO>();
 		private readonly Dictionary<Camera, BloomPrePassRenderDataSO.Data> _bloomPrePassRenderDataDict = new Dictionary<Camera, BloomPrePassRenderDataSO.Data>();
 		private readonly Dictionary<Camera, IBloomPrePassParams> _bloomPrePassParamsDict = new Dictionary<Camera, IBloomPrePassParams>();
 
@@ -110,15 +110,14 @@ namespace BeatSaberCinema
 				return;
 			}
 
-			_bloomPrePassRendererDict.Add(camera, bloomPrePass._bloomPrepassRenderer);
 			_bloomPrePassRenderDataDict.Add(camera, bloomPrePass._renderData);
 			var effectsContainer = bloomPrePass._bloomPrePassEffectContainer;
 			_bloomPrePassParamsDict.Add(camera, effectsContainer._bloomPrePassEffect);
 		}
 
-		public void OnCameraPostRender(Camera camera)
+		private void OnBeginCameraRendering(ScriptableRenderContext context, Camera camera)
 		{
-			//intentionally empty
+			OnCameraPreRender(camera);
 		}
 
 		public void OnCameraPreRender(Camera camera)
@@ -130,7 +129,17 @@ namespace BeatSaberCinema
 
 			try
 			{
-				ApplyBloomEffect(camera);
+				var active = RenderTexture.active;
+				var srgb = GL.sRGBWrite;
+				try
+				{
+					ApplyBloomEffect(camera);
+				}
+				finally
+				{
+					RenderTexture.active = active;
+					GL.sRGBWrite = srgb;
+				}
 			}
 			catch (Exception e)
 			{
@@ -181,20 +190,18 @@ namespace BeatSaberCinema
 				return;
 			}
 
-			var rendererFound = _bloomPrePassRendererDict.TryGetValue(camera, out var bloomPrePassRenderer);
 			var paramsFound = _bloomPrePassParamsDict.TryGetValue(camera, out var bloomPrePassParams);
 			var renderDataFound = _bloomPrePassRenderDataDict.TryGetValue(camera, out var bloomPrePassRenderData);
 
 			//Never the case in my testing, but better safe than sorry
-			if (!rendererFound || !paramsFound || !renderDataFound)
+			if (!paramsFound || !renderDataFound || bloomPrePassRenderData?.bloomPrePassRenderTexture == null)
 			{
 				return;
 			}
 
-			var sRGBWrite = GL.sRGBWrite;
 			GL.sRGBWrite = false;
 
-			bloomPrePassRenderer!.GetCameraParams(camera, out var projectionMatrix, out _, out var stereoCameraEyeOffset);
+			BloomPrePassRendererSO.GetCameraParams(camera, out var projectionMatrix, out var viewMatrix, out var stereoCameraEyeOffset);
 
 			//The next few lines are taken from bloomPrePassRenderer.RenderAndSetData()
 			var textureToScreenRatio = new Vector2
@@ -212,11 +219,18 @@ namespace BeatSaberCinema
 			GL.Clear(true, true, Color.black);
 
 			GL.PushMatrix();
-			GL.LoadProjectionMatrix(projectionMatrix);
-			_renderer.material.SetPass(0);
-			var transformTemp = transform;
-			Graphics.DrawMeshNow(_mesh, Matrix4x4.TRS(transformTemp.position, transformTemp.rotation, transformTemp.lossyScale));
-			GL.PopMatrix();
+			try
+			{
+				GL.LoadProjectionMatrix(projectionMatrix);
+				GL.modelview = viewMatrix;
+				_renderer.material.SetPass(0);
+				var transformTemp = transform;
+				Graphics.DrawMeshNow(_mesh, Matrix4x4.TRS(transformTemp.position, transformTemp.rotation, transformTemp.lossyScale));
+			}
+			finally
+			{
+				GL.PopMatrix();
+			}
 
 			var boost = GetBloomBoost(camera);
 			var blur2 = RenderTexture.GetTemporary(bloomPrePassParams.textureWidth >> DOWNSAMPLE, bloomPrePassParams.textureHeight >> DOWNSAMPLE,
@@ -230,11 +244,15 @@ namespace BeatSaberCinema
 			RenderTexture.ReleaseTemporary(temporary);
 			RenderTexture.ReleaseTemporary(blur2);
 
-			BloomPrePassRendererSO.SetDataToShaders(stereoCameraEyeOffset, textureToScreenRatio, bloomPrePassRenderData.bloomPrePassRenderTexture, bloomPrePassRenderData.toneMapping);
-			GL.sRGBWrite = sRGBWrite;
+			using (var commands = new CommandBuffer())
+			{
+				BloomPrePassRendererSO.SetDataToShaders(commands, stereoCameraEyeOffset, textureToScreenRatio, bloomPrePassRenderData.toneMapping);
+				Graphics.ExecuteCommandBuffer(commands);
+			}
+
 		}
 
-		public void OnMenuSceneLoaded(ScenesTransitionSetupDataSO scenesTransitionSetupDataSo)
+		public void OnMenuSceneLoaded(ScenesTransitionSetupData scenesTransitionSetupDataSo)
 		{
 			_kawaseBlurRenderer = Resources.FindObjectsOfTypeAll<KawaseBlurRendererSO>().FirstOrDefault();
 			if (_kawaseBlurRenderer == null)
@@ -251,12 +269,14 @@ namespace BeatSaberCinema
 
 		public void OnEnable()
 		{
-			Camera.onPreRender = (Camera.CameraCallback)Delegate.Combine(Camera.onPreRender, new Camera.CameraCallback(OnCameraPreRender));
+			if (GraphicsSettings.currentRenderPipeline == null) Camera.onPreRender += OnCameraPreRender;
+			else RenderPipelineManager.beginCameraRendering += OnBeginCameraRendering;
 		}
 
 		public void OnDisable()
 		{
-			Camera.onPreRender = (Camera.CameraCallback)Delegate.Remove(Camera.onPreRender, new Camera.CameraCallback(OnCameraPreRender))!;
+			Camera.onPreRender -= OnCameraPreRender;
+			RenderPipelineManager.beginCameraRendering -= OnBeginCameraRendering;
 		}
 
 		private void OnDestroy()

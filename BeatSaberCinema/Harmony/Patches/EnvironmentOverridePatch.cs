@@ -1,29 +1,16 @@
 using System;
 using System.Linq;
-using System.Reflection;
 using HarmonyLib;
 using JetBrains.Annotations;
 using UnityEngine;
 
 namespace BeatSaberCinema.Patches
 {
-	[HarmonyPatch]
+	[HarmonyPatch(typeof(StandardLevelScenesTransitionSetupData), nameof(StandardLevelScenesTransitionSetupData.Init))]
 	[UsedImplicitly]
 	// ReSharper disable once InconsistentNaming
-	internal static class StandardLevelScenesTransitionSetupDataSOInit
+	internal static class StandardLevelScenesTransitionSetupDataInit
 	{
-		[UsedImplicitly]
-		private static MethodInfo TargetMethod() => FindInitMethod(typeof(StandardLevelScenesTransitionSetupDataSO));
-
-		// Older game versions have two Init overloads where one forwards to the other; patch only the one without
-		// IBeatmapLevelData to avoid running twice. Since 1.44 there is a single overload that takes IBeatmapLevelData.
-		internal static MethodInfo FindInitMethod(Type type)
-		{
-			var initMethods = AccessTools.GetDeclaredMethods(type).Where(m => m.Name == "Init").ToList();
-			return initMethods.FirstOrDefault(m => m.GetParameters().All(p => p.ParameterType != typeof(IBeatmapLevelData)))
-			       ?? initMethods.First();
-		}
-
 		// Run after other prefixes: Chroma (via Heck) clears the environment override for maps that suggest Chroma,
 		// which would otherwise undo the Big Mirror override
 		[UsedImplicitly]
@@ -56,7 +43,7 @@ namespace BeatSaberCinema.Patches
 					try
 					{
 						preserveStage = InstalledMods.Chroma && CinemaStageDetector.UsesScreen(
-							VideoLoader.GetLevelPath(beatmapLevel), beatmapKey.beatmapCharacteristic.serializedName,
+							VideoLoader.GetLevelPath(beatmapLevel), beatmapKey.characteristic.SerializedName(),
 							beatmapKey.difficulty.ToString());
 					}
 					catch (Exception error)
@@ -123,26 +110,15 @@ namespace BeatSaberCinema.Patches
 		}
 	}
 
-	[HarmonyPatch]
+	[HarmonyPatch(typeof(MissionLevelScenesTransitionSetupData), nameof(MissionLevelScenesTransitionSetupData.Init))]
 	[UsedImplicitly]
-	// ReSharper disable once InconsistentNaming
-	internal static class MissionLevelScenesTransitionSetupDataSOInit
+	internal static class MissionLevelScenesTransitionSetupDataInit
 	{
 		[UsedImplicitly]
-		private static MethodInfo TargetMethod() => StandardLevelScenesTransitionSetupDataSOInit.FindInitMethod(typeof(MissionLevelScenesTransitionSetupDataSO));
-
-		[UsedImplicitly]
-		private static void Prefix(BeatmapLevel beatmapLevel, BeatmapKey beatmapKey)
+		[HarmonyPriority(Priority.Last)]
+		private static void Prefix(BeatmapLevel beatmapLevel, BeatmapKey beatmapKey, ref OverrideEnvironmentSettings overrideEnvironmentSettings)
 		{
-			try
-			{
-				var overrideSettings = new OverrideEnvironmentSettings();
-				StandardLevelScenesTransitionSetupDataSOInit.Prefix(beatmapLevel, beatmapKey, ref overrideSettings);
-			}
-			catch (Exception e)
-			{
-				Log.Warn(e);
-			}
+			StandardLevelScenesTransitionSetupDataInit.Prefix(beatmapLevel, beatmapKey, ref overrideEnvironmentSettings);
 		}
 	}
 }
