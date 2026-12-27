@@ -10,41 +10,31 @@ namespace BeatSaberCinema
 {
 	internal static class CinemaStageDetector
 	{
-		private static readonly ConcurrentDictionary<(string folder, string characteristic, string difficulty), bool>
-			Cache = new ConcurrentDictionary<(string, string, string), bool>();
+		private static readonly ConcurrentDictionary<BeatmapKey, bool> Cache = new ConcurrentDictionary<BeatmapKey, bool>();
 
 		internal static void Clear() => Cache.Clear();
 
-		internal static bool UsesScreen(string folder, string characteristic, string difficulty)
+		internal static bool? UsesScreen(BeatmapLevel level, BeatmapKey key, IBeatmapLevelData? data)
 		{
-			return Cache.GetOrAdd((folder, characteristic, difficulty), key =>
+			if (Cache.TryGetValue(key, out var cached)) return cached;
+			try
 			{
-				var info = JObject.Parse(File.ReadAllText(Path.Combine(key.folder, "Info.dat")));
-				string? file = FindFile(info, key.characteristic, key.difficulty);
-				// Never follow a map-supplied path outside the level folder.
-				if (string.IsNullOrEmpty(file) || Path.GetFileName(file) != file ||
-				    !file!.EndsWith(".dat", StringComparison.OrdinalIgnoreCase)) return false;
+				// SongCore owns difficulty I/O. Use the transition data or the game's loaded level cache.
+				if (data == null && VideoLoader.BeatmapLevelsModel.levelLoader is BeatmapLevelLoader loader &&
+				    loader._loadedBeatmapLevelDataCache.TryGetFromCache(level.levelID, out var loaded))
+					data = loaded;
 
-				var path = Path.Combine(key.folder, file);
-				return (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-				       HasScreenControl(File.ReadAllText(path));
-			});
-		}
-
-		private static string? FindFile(JObject info, string characteristic, string difficulty)
-		{
-			if (info["_difficultyBeatmapSets"] is JArray sets)
-			{
-				var set = sets.OfType<JObject>().FirstOrDefault(s =>
-					(string?)s["_beatmapCharacteristicName"] == characteristic);
-				var beatmap = set?["_difficultyBeatmaps"]?.OfType<JObject>().FirstOrDefault(b =>
-					(string?)b["_difficulty"] == difficulty);
-				return (string?)beatmap?["_beatmapFilename"];
+				var json = data?.GetBeatmapString(key);
+				if (string.IsNullOrEmpty(json)) return null;
+				var result = HasScreenControl(json!);
+				Cache[key] = result;
+				return result;
 			}
-
-			var entry = info["difficultyBeatmaps"]?.OfType<JObject>().FirstOrDefault(b =>
-				(string?)b["characteristic"] == characteristic && (string?)b["difficulty"] == difficulty);
-			return (string?)entry?["beatmapDataFilename"];
+			catch (Exception error)
+			{
+				Log.Warn($"Smart Big Mirror: missing data for {level.levelID} {key.difficulty}: {error.Message}");
+				return null;
+			}
 		}
 
 		internal static bool HasScreenControl(string json)

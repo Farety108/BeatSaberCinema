@@ -10,7 +10,7 @@
 							  hover-hint='Enable or disable video playback and other features&#xD;&#xA;&#xD;&#xA;Recommended: On'></bool-setting>
 			<dropdown-list-setting apply-on-change="true" text='Download Quality' value='quality' options='modes'></dropdown-list-setting>
 			<dropdown-list-setting apply-on-change="true" text='Environment Override' value='override-environment' options='environment-modes'
-                hover-hint='Default follows Cinema and map settings. Smart Big Mirror preserves mapper stages when Chroma controls CinemaScreen on this difficulty. Force Big Mirror always requests Big Mirror. 90/360 maps keep their environment.'></dropdown-list-setting>
+                hover-hint='Default keeps compatible environments and uses Big Mirror for the others. Smart preserves Chroma screen animations. Force requests Big Mirror and moves hidden source screens into view. 90/360 maps keep their environment.'></dropdown-list-setting>
 			<bool-setting apply-on-change="true" text='Disable CustomPlatforms' value='disable-custom-platforms'
 						  hover-hint='Prevents custom platforms from loading when a video is playing.&#xD;&#xA;&#xD;&#xA;Recommended: On'></bool-setting>
 			<bool-setting apply-on-change="true" text='Rotate in 90/360 maps' value='enable-360-rotation'
