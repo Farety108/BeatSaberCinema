@@ -103,10 +103,17 @@ namespace BeatSaberCinema
 
 			_environmentModified = true;
 			_currentEnvironmentName = Util.GetEnvironmentName();
-			Log.Debug("Loaded environment: "+_currentEnvironmentName);
+			Log.Info("Loaded environment: "+_currentEnvironmentName);
 
 			var stopwatch = new Stopwatch();
 			stopwatch.Start();
+
+			if (videoConfig.UseFrontScreen)
+			{
+				try { DefaultSceneModifications(videoConfig); }
+				catch (Exception e) { Log.Error(e); }
+				return;
+			}
 
 			CreateAdditionalScreens(videoConfig);
 			PrepareClonedScreens(videoConfig);
@@ -1001,7 +1008,7 @@ namespace BeatSaberCinema
 
 		public static void VideoConfigSceneModifications(VideoConfig? config)
 		{
-			if (config == null)
+			if (config == null || config.UseFrontScreen)
 			{
 				return;
 			}
@@ -1141,19 +1148,20 @@ namespace BeatSaberCinema
 				return;
 			}
 
-			Log.Debug($"Screens found: {screenCount}");
+			Log.Info($"Screens found: {screenCount}");
 			foreach (Transform screen in PlaybackController.Instance.gameObject.transform)
 			{
 				if (!screen.name.StartsWith("CinemaScreen"))
 				{
-					return;
+					continue;
 				}
 
 				if (screen.name.Contains("Clone"))
 				{
 					PlaybackController.Instance.VideoPlayer.screenController.Screens.Add(screen.gameObject);
 					screen.GetComponent<Renderer>().material = PlaybackController.Instance.VideoPlayer.screenController.Screens[0].GetComponent<Renderer>().material;
-					Object.Destroy(screen.Find("CinemaDirectionalLight").gameObject);
+					var light = screen.Find("CinemaDirectionalLight");
+					if (light != null) Object.Destroy(light.gameObject);
 				}
 
 				screen.gameObject.GetComponent<CustomBloomPrePass>().enabled = false;

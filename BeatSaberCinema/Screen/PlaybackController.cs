@@ -625,6 +625,12 @@ namespace BeatSaberCinema
 				//Move to the environment scene to be picked up by Chroma
 				var sceneName = BS_Utils.Plugin.LevelData.GameplayCoreSceneSetupData.targetEnvironmentInfo.sceneInfo.sceneName;
 				var scene = SceneManager.GetSceneByName(sceneName);
+				Log.Info($"Gameplay environment: {sceneName}");
+				if (!scene.IsValid() || !scene.isLoaded)
+				{
+					Log.Warn("Environment scene is not ready for CinemaScreen");
+					return;
+				}
 				SceneManager.MoveGameObjectToScene(gameObject, scene);
 			}
 

@@ -6,12 +6,12 @@ A Beat Saber plugin that allows you to sync up videos to play in the background 
 
 Choose a mode in Cinema settings before starting a song.
 
-- **Default** follows Cinema's normal map, video and player environment rules.
+- **Default** uses the original Cinema rules with its Big Mirror option on. Video configuration and modified stages take priority. Compatible player and map environments are preserved. Other standard environments use Big Mirror.
 - **Smart Big Mirror** (new installs) requests Big Mirror unless an enabled Chroma plugin and
   a mapper-authored Cinema config are present and the selected difficulty controls CinemaScreen.
   Detection checks v2/v3 environment entries with explicit Cinema selectors, including common regexes.
   Generic selectors or unusual hierarchy paths may be missed. Use Default for those maps.
-- **Force Big Mirror** keeps the unconditional Big Mirror request for eligible videos.
+- **Force Big Mirror** requests Big Mirror for eligible standard environments. If the switch removes Chroma animations that use a hidden source behind the player, Cinema shows the video on a front screen for that play.
 
 Existing `OverrideEnvironment` values keep their meaning in Cinema.json. True selects Force,
 false selects Default and null or a missing key selects Smart. The global override disable
