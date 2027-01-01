@@ -36,18 +36,28 @@ namespace BeatSaberCinema.Patches
 				var video = PlaybackController.Instance.VideoConfig;
 				if (video == null) return;
 				video.UseFrontScreen = false;
+				video.InspectStage = video.ExpectCopies = video.AnimatedSource = false;
 				var settings = SettingsStore.Instance;
 				if (!settings.PluginEnabled || settings.ForceDisableEnvironmentOverrides ||
 				    (!video.IsPlayable && video.forceEnvironmentModifications != true)) return;
 
-				var mode = settings.OverrideEnvironment;
+				video.Options = MapOverrides.Read(beatmapLevel.levelID);
+				var mode = video.Options.Mode;
+				var mapName = MapEnvironment(beatmapLevel, beatmapKey);
+				PlaybackDiagnostics.Begin(beatmapLevel, beatmapKey, mode, mapName);
+				video.InspectStage = mode != false && video.IsPlayable && video.Options.Screen == ScreenMode.Mapper &&
+					!(video.additionalScreens?.Length > 0);
 				bool hiddenSource = video.screenPosition?.z < 0 && !(video.additionalScreens?.Length > 0);
 				bool preserveStage = false;
-				if (mode == null && video.IsOfficialConfig && !beatmapLevel.hasPrecalculatedData && InstalledMods.Chroma)
+				if (mode != false && !beatmapLevel.hasPrecalculatedData)
 				{
 					// When map data isn't ready, avoid overriding a mapper stage on a guess.
-					var controlled = CinemaStageDetector.UsesScreen(beatmapLevel, beatmapKey, beatmapLevelData);
-					preserveStage = controlled ?? (video.EnvironmentModified || video.environmentName != null || video.additionalScreens?.Length > 0);
+					var controlled = CinemaStageDetector.Inspect(beatmapLevel, beatmapKey, beatmapLevelData);
+					video.ExpectCopies = (controlled.GetValueOrDefault() & StageControl.Copies) != 0;
+					video.AnimatedSource = InstalledMods.Chroma && (controlled.GetValueOrDefault() & StageControl.Animated) != 0;
+					preserveStage = mode == null && InstalledMods.Chroma &&
+						(controlled.HasValue ? controlled.Value != StageControl.None :
+							hiddenSource || video.EnvironmentModified || video.environmentName != null || video.additionalScreens?.Length > 0);
 				}
 
 				if (mode == false || preserveStage)
@@ -57,6 +67,7 @@ namespace BeatSaberCinema.Patches
 						var configured = environmentsListModel.GetEnvironmentInfoBySerializedName(video.environmentName!);
 						if (configured != null)
 						{
+							PlaybackDiagnostics.Requested = configured.serializedName;
 							overrideEnvironmentSettings = Override(configured);
 							Log.Info($"Cinema selected configured environment {configured.serializedName}");
 							return;
@@ -64,13 +75,13 @@ namespace BeatSaberCinema.Patches
 					}
 					if (video.EnvironmentModified || preserveStage)
 					{
+						PlaybackDiagnostics.Requested = mapName;
 						overrideEnvironmentSettings = null!;
 						Log.Info(preserveStage ? "Smart Big Mirror: preserving CinemaScreen stage" : "Default: preserving modified stage");
 						return;
 					}
 				}
 
-				var mapName = MapEnvironment(beatmapLevel, beatmapKey);
 				var map = environmentsListModel.GetEnvironmentInfoBySerializedName(mapName);
 				if (map == null) return;
 				if (mode == false)
@@ -78,10 +89,15 @@ namespace BeatSaberCinema.Patches
 					if (overrideEnvironmentSettings?.overrideEnvironments == true)
 					{
 						var player = overrideEnvironmentSettings.GetOverrideEnvironmentInfoForType(map.environmentType);
-						if (player != null && Compatible.Contains(player.serializedName)) return;
+						if (player != null && Compatible.Contains(player.serializedName))
+						{
+							PlaybackDiagnostics.Requested = player.serializedName;
+							return;
+						}
 					}
 					if (Compatible.Contains(map.serializedName))
 					{
+						PlaybackDiagnostics.Requested = mapName;
 						overrideEnvironmentSettings = null!;
 						return;
 					}
@@ -90,10 +106,11 @@ namespace BeatSaberCinema.Patches
 				var mirror = environmentsListModel.GetEnvironmentInfoBySerializedName("BigMirrorEnvironment");
 				if (mirror == null || !Equals(map.environmentType, mirror.environmentType)) return;
 
+				PlaybackDiagnostics.Requested = mirror.serializedName;
 				overrideEnvironmentSettings = Override(mirror);
 				// Changing the environment disables Chroma's map-specific duplicates.
 				// Only replace a hidden source for this play; never rewrite cinema-video.json.
-				video.UseFrontScreen = hiddenSource && video.IsPlayable &&
+				video.UseFrontScreen = hiddenSource && video.InspectStage &&
 					(map.serializedName != mirror.serializedName || !InstalledMods.Chroma);
 				Log.Info($"Big Mirror requested for {map.serializedName}, front screen: {video.UseFrontScreen}");
 			}
@@ -131,7 +148,7 @@ namespace BeatSaberCinema.Patches
 				PlaybackController.Instance.SceneTransitionInitCalled();
 				VideoMenu.Instance?.SetSelectedLevel(beatmapLevel);
 				var video = PlaybackController.Instance.VideoConfig;
-				if (video != null) video.UseFrontScreen = false;
+				if (video != null) video.InspectStage = video.UseFrontScreen = false;
 			}
 			catch (Exception error)
 			{
