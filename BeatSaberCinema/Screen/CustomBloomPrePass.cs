@@ -51,7 +51,7 @@ namespace BeatSaberCinema
 
 		public void UpdateMesh()
 		{
-			_mesh = GetComponent<MeshFilter>().mesh;
+			_mesh = GetComponent<MeshFilter>().sharedMesh;
 		}
 
 		public void UpdateScreenDimensions(float width, float height)
@@ -122,7 +122,7 @@ namespace BeatSaberCinema
 
 		public void OnCameraPreRender(Camera camera)
 		{
-			if (camera == null || _kawaseBlurRenderer == null)
+			if (!_mesh || camera == null || _kawaseBlurRenderer == null)
 			{
 				return;
 			}
