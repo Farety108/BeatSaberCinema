@@ -8,13 +8,16 @@ using Newtonsoft.Json.Linq;
 
 namespace BeatSaberCinema
 {
+	[Flags]
+	internal enum StageControl { None = 0, Screen = 1, Copies = 2, Animated = 4 }
+
 	internal static class CinemaStageDetector
 	{
-		private static readonly ConcurrentDictionary<BeatmapKey, bool> Cache = new ConcurrentDictionary<BeatmapKey, bool>();
+		private static readonly ConcurrentDictionary<BeatmapKey, StageControl> Cache = new ConcurrentDictionary<BeatmapKey, StageControl>();
 
 		internal static void Clear() => Cache.Clear();
 
-		internal static bool? UsesScreen(BeatmapLevel level, BeatmapKey key, IBeatmapLevelData? data)
+		internal static StageControl? Inspect(BeatmapLevel level, BeatmapKey key, IBeatmapLevelData? data)
 		{
 			if (Cache.TryGetValue(key, out var cached)) return cached;
 			try
@@ -26,7 +29,7 @@ namespace BeatSaberCinema
 
 				var json = data?.GetBeatmapString(key);
 				if (string.IsNullOrEmpty(json)) return null;
-				var result = HasScreenControl(json!);
+				var result = Analyze(json!);
 				Cache[key] = result;
 				return result;
 			}
@@ -37,10 +40,11 @@ namespace BeatSaberCinema
 			}
 		}
 
-		internal static bool HasScreenControl(string json)
+		internal static StageControl Analyze(string json)
 		{
 			// Avoid parsing note arrays for the common case of an ordinary video.
-			if (json.IndexOf("Cinema", StringComparison.OrdinalIgnoreCase) < 0) return false;
+			if (json.IndexOf("Cinema", StringComparison.OrdinalIgnoreCase) < 0) return StageControl.None;
+			var result = StageControl.None;
 			using var reader = new JsonTextReader(new StringReader(json)) { MaxDepth = 64 };
 			while (reader.Read())
 			{
@@ -50,13 +54,18 @@ namespace BeatSaberCinema
 				{
 					if (reader.TokenType == JsonToken.StartObject)
 					{
-						if (ControlsScreen(JObject.Load(reader))) return true;
+						var entry = JObject.Load(reader);
+						if (!ControlsScreen(entry)) continue;
+						result |= StageControl.Screen;
+						if ((int?)(entry["duplicate"] ?? entry["_duplicate"]) > 0) result |= StageControl.Copies;
+						else if ((entry["track"] ?? entry["_track"] ?? entry["active"] ?? entry["_active"]) != null)
+							result |= StageControl.Animated;
 						continue;
 					}
 					reader.Skip();
 				}
 			}
-			return false;
+			return result;
 		}
 
 		private static readonly string[] Actions =

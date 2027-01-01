@@ -108,8 +108,12 @@ namespace BeatSaberCinema
 			var stopwatch = new Stopwatch();
 			stopwatch.Start();
 
-			if (videoConfig.UseFrontScreen)
+			if (videoConfig.UseFrontScreen || videoConfig.Options.Screen != ScreenMode.Mapper)
 			{
+				foreach (Transform child in PlaybackController.Instance.transform)
+					if (child.name.StartsWith("CinemaScreen") && child.name.Contains("Clone"))
+						Object.Destroy(child.gameObject);
+				PlaybackDiagnostics.SceneReady(_currentEnvironmentName, videoConfig.UseFrontScreen ? "Front screen" : "User placement");
 				try { DefaultSceneModifications(videoConfig); }
 				catch (Exception e) { Log.Error(e); }
 				return;
@@ -140,6 +144,7 @@ namespace BeatSaberCinema
 				Log.Error(e);
 			}
 
+			PlaybackDiagnostics.SceneReady(_currentEnvironmentName, IsScreenHidden ? "Hidden by platform" : "Scene loaded");
 			stopwatch.Stop();
 			Log.Debug($"Modified environment in {stopwatch.ElapsedMilliseconds} ms");
 		}
@@ -1008,7 +1013,7 @@ namespace BeatSaberCinema
 
 		public static void VideoConfigSceneModifications(VideoConfig? config)
 		{
-			if (config == null || config.UseFrontScreen)
+			if (config == null || config.UseFrontScreen || config.Options.Screen != ScreenMode.Mapper)
 			{
 				return;
 			}
@@ -1137,6 +1142,33 @@ namespace BeatSaberCinema
 				var clone = Object.Instantiate(screenController.Screens[0], screenController.Screens[0].transform.parent);
 				clone.name += $" ({i++.ToString()})";
 			}
+		}
+
+		internal static void CheckStage(VideoConfig config)
+		{
+			if (!_environmentModified) ModifyGameScene(config);
+			if (!config.InspectStage || config.UseFrontScreen || IsScreenHidden ||
+				config.Options.Screen != ScreenMode.Mapper || !config.IsPlayable) return;
+
+			var playback = PlaybackController.Instance;
+			var player = playback.VideoPlayer;
+			var screens = player.screenController.Screens;
+			if (screens.Count == 0 || !screens[0] || screens.Skip(1).Any(s => s != null)) return;
+			foreach (Transform child in playback.transform)
+			{
+				if (!child.name.StartsWith("CinemaScreen") || !child.name.Contains("Clone")) continue;
+				PrepareClonedScreens(config);
+				PlaybackDiagnostics.SceneReady(_currentEnvironmentName, "Late copies loaded");
+				return;
+			}
+
+			if (config.AnimatedSource || (!config.ExpectCopies && screens[0].transform.position.z >= 0)) return;
+			config.UseFrontScreen = true;
+			player.SetPlacement(Placement.CreatePlacementForConfig(config, PlaybackController.Scene.SoloGameplay, player.GetVideoAspectRatio()));
+			screens[0].SetActive(true);
+			var reason = config.ExpectCopies ? "Missing copies" : "Screen behind player";
+			Log.Info($"Cinema: {reason}, using front screen");
+			PlaybackDiagnostics.SceneReady(_currentEnvironmentName, reason + " / front");
 		}
 
 		private static void PrepareClonedScreens(VideoConfig videoConfig)
