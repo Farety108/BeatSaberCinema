@@ -10,7 +10,7 @@ using UnityEngine;
 
 namespace BeatSaberCinema
 {
-	public enum DownloadState { NotDownloaded, Preparing, Downloading, DownloadingVideo, DownloadingAudio, Converting, Downloaded, Cancelled }
+	public enum DownloadState { NotDownloaded, Preparing, Downloading, DownloadingVideo, DownloadingAudio, Converting, Downloaded, Cancelled, Queued }
 
 	[Serializable]
 	[JsonObject(ItemNullValueHandling = NullValueHandling.Ignore)]
@@ -39,7 +39,9 @@ namespace BeatSaberCinema
 		public bool? transparency;
 		[JsonIgnore] public bool TransparencyEnabled => ((transparency == null && !SettingsStore.Instance.TransparencyEnabled) ||
 		                                          (transparency != null && !transparency.Value));
-		[JsonIgnore] public bool IsDownloading => DownloadState == DownloadState.Preparing ||
+		[JsonIgnore] public bool IsDownloading => DownloadState == DownloadState.Queued ||
+		                                          DownloadState == DownloadState.Converting ||
+		                                          DownloadState == DownloadState.Preparing ||
 		                                          DownloadState == DownloadState.Downloading ||
 		                                          DownloadState == DownloadState.DownloadingVideo ||
 		                                          DownloadState == DownloadState.DownloadingAudio;

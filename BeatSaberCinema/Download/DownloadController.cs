@@ -1,20 +1,18 @@
-﻿using System;
+using System;
 using System.Collections;
-using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Threading.Tasks;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
-using IPA.Utilities.Async;
 using UnityEngine;
 
 namespace BeatSaberCinema
 {
 	public class DownloadController: YoutubeDLController
 	{
-		private readonly ConcurrentDictionary<VideoConfig, Process> _downloadProcesses = new ConcurrentDictionary<VideoConfig, Process>();
-
 		private static readonly Regex DownloadProgressRegex = new Regex(
 			@"(?<percentage>\d+\.?\d*)%",
 			RegexOptions.Compiled | RegexOptions.CultureInvariant
@@ -31,157 +29,236 @@ namespace BeatSaberCinema
 			"https://vimeo.com/"
 		};
 
+		internal sealed class Job
+		{
+			internal readonly VideoConfig Video;
+			internal readonly string Destination;
+			internal readonly VideoQuality.Mode Quality;
+			internal volatile bool Cancel;
+			internal volatile string? Error;
+			internal volatile string? Line;
+			internal int ExitCode = -1;
+			internal readonly string TempDir;
+			internal string Output => Path.Combine(TempDir, "video.mp4");
+
+			internal Job(VideoConfig video, string destination, VideoQuality.Mode quality)
+			{
+				Video = video;
+				Destination = destination;
+				Quality = quality;
+				TempDir = Path.Combine(Path.GetDirectoryName(destination)!, ".cinema-" + Guid.NewGuid().ToString("N"));
+			}
+
+			internal void Run(Process process)
+			{
+				using (process)
+				{
+					try
+					{
+						if (Cancel) return;
+						Directory.CreateDirectory(TempDir);
+						process.OutputDataReceived += (_, e) =>
+						{
+							if (e.Data != null) Line = e.Data;
+						};
+						process.ErrorDataReceived += (_, e) =>
+						{
+							if (!string.IsNullOrWhiteSpace(e.Data)) Error = e.Data;
+						};
+						if (!process.Start()) return;
+						process.BeginOutputReadLine();
+						process.BeginErrorReadLine();
+						var timer = Stopwatch.StartNew();
+						while (!process.WaitForExit(200))
+						{
+							if (!Cancel && timer.Elapsed.TotalMinutes < 5) continue;
+							if (!Cancel) Error = "Download timed out";
+							process.Kill();
+							return;
+						}
+						process.WaitForExit();
+						ExitCode = process.ExitCode;
+					}
+					catch (Exception e)
+					{
+						Error = e.Message;
+						if (IsProcessRunning(process)) process.Kill();
+					}
+				}
+			}
+
+			internal void CleanUp()
+			{
+				try
+				{
+					if (!Directory.Exists(TempDir)) return;
+					foreach (var file in Directory.GetFiles(TempDir)) File.Delete(file);
+					Directory.Delete(TempDir);
+				}
+				catch (Exception e) { Log.Warn(e); }
+			}
+		}
+
+		internal readonly List<Job> Jobs = new List<Job>();
+		internal Job? Active { get; private set; }
+		internal bool Paused;
+		private bool _running;
+
 		public void StartDownload(VideoConfig video, VideoQuality.Mode quality)
 		{
-			CoroutineStarter.Instance.StartCoroutine(DownloadVideoCoroutine(video, quality));
-		}
-
-		private IEnumerator DownloadVideoCoroutine(VideoConfig video, VideoQuality.Mode quality)
-		{
-			Log.Info($"Starting download of {video.title}");
-
-			var downloadProcess = CreateDownloadProcess(video, quality);
-			if (downloadProcess == null)
+			var path = video.VideoPath;
+			if (string.IsNullOrEmpty(path) || video.LevelDir == null)
 			{
-				Log.Warn("Failed to create download process");
-				yield break;
-			}
-
-			video.ErrorMessage = null;
-			video.DownloadState = DownloadState.Preparing;
-			DownloadProgress?.Invoke(video);
-
-			Log.Info(
-				$"youtube-dl command: \"{downloadProcess.StartInfo.FileName}\" {downloadProcess.StartInfo.Arguments}");
-
-			var timeout = new Timeout(5 * 60);
-
-			downloadProcess.OutputDataReceived += (sender, e) =>
-				UnityMainThreadTaskScheduler.Factory.StartNew(delegate { DownloadOutputDataReceived((Process) sender, e, video); });
-
-			downloadProcess.ErrorDataReceived += (sender, e) =>
-				UnityMainThreadTaskScheduler.Factory.StartNew(delegate { DownloadErrorDataReceived(e, video); });
-
-			downloadProcess.Exited += (sender, e) =>
-				UnityMainThreadTaskScheduler.Factory.StartNew(delegate { DownloadProcessExited((Process) sender, video); });
-
-			downloadProcess.Disposed += (sender, e) =>
-				UnityMainThreadTaskScheduler.Factory.StartNew(delegate { DownloadProcessDisposed((Process) sender, e); });
-
-			StartProcessThreaded(downloadProcess);
-			var startProcessTimeout = new Timeout(10);
-			yield return new WaitUntil(() => IsProcessRunning(downloadProcess) || startProcessTimeout.HasTimedOut);
-			startProcessTimeout.Stop();
-
-			yield return new WaitUntil(() => !IsProcessRunning(downloadProcess) || timeout.HasTimedOut);
-			if (timeout.HasTimedOut)
-			{
-				Log.Warn($"[{downloadProcess.Id}] Timeout reached, disposing download process");
-			}
-			else
-			{
-				//When the download is finished, wait for process to exit instead of immediately killing it
-				yield return new WaitForSeconds(20f);
-			}
-
-			timeout.Stop();
-			DisposeProcess(downloadProcess);
-		}
-
-		private void DownloadOutputDataReceived(Process process, DataReceivedEventArgs eventArgs, VideoConfig video)
-		{
-			if (!IsProcessRunning(process) || video.DownloadState == DownloadState.Downloaded)
-			{
-				return;
-			}
-
-			Log.Debug(eventArgs.Data);
-			ParseDownloadProgress(video, eventArgs);
-			DownloadProgress?.Invoke(video);
-		}
-
-		private void DownloadErrorDataReceived(DataReceivedEventArgs eventArgs, VideoConfig video)
-		{
-			var error = eventArgs.Data.Trim();
-			if (error.Length == 0)
-			{
-				return;
-			}
-
-			Log.Error(error);
-			video.ErrorMessage = ShortenErrorMessage(error);
-		}
-
-		private void DownloadProcessExited(Process process, VideoConfig video)
-		{
-			var exitCode = process.ExitCode;
-			if (exitCode != 0)
-			{
-				video.DownloadState = DownloadState.NotDownloaded;
-			}
-
-			Log.Info($"[{process.Id}] Download process exited with code {exitCode}");
-
-			if (video.DownloadState == DownloadState.Cancelled || video.DownloadState == DownloadState.NotDownloaded)
-			{
-				Log.Info("Cancelled download");
-				VideoLoader.DeleteVideo(video);
+				video.ErrorMessage = "Missing video folder";
 				DownloadFinished?.Invoke(video);
-			}
-			else
-			{
-				process.Disposed -= DownloadProcessDisposed;
-				_downloadProcesses.TryRemove(video, out _);
-				video.DownloadState = DownloadState.Downloaded;
-				video.ErrorMessage = null;
-				video.NeedsToSave = true;
-				CoroutineStarter.Instance.StartCoroutine(WaitForDownloadToFinishCoroutine(video));
-				Log.Info($"Download of {video.title} finished");
-			}
-
-			DisposeProcess(process);
-		}
-
-		private void DownloadProcessDisposed(object sender, EventArgs eventArgs)
-		{
-			var disposedProcess = (Process) sender;
-			foreach (var dictionaryEntry in _downloadProcesses.Where(keyValuePair => keyValuePair.Value == disposedProcess).ToList())
-			{
-				var video = dictionaryEntry.Key;
-				var success = _downloadProcesses.TryRemove(dictionaryEntry.Key, out _);
-				if (!success)
-				{
-					Log.Error("Failed to remove disposed process from list of processes!");
-				}
-				else
-				{
-					video.DownloadState = DownloadState.NotDownloaded;
-					DownloadFinished?.Invoke(video);
-				}
-			}
-		}
-
-		private static void ParseDownloadProgress(VideoConfig video, DataReceivedEventArgs dataReceivedEventArgs)
-		{
-			if (dataReceivedEventArgs.Data == null)
-			{
 				return;
 			}
 
-			var match = DownloadProgressRegex.Match(dataReceivedEventArgs.Data);
+			var previous = Jobs.Find(j => string.Equals(j.Destination, path, StringComparison.OrdinalIgnoreCase));
+			if (previous != null)
+			{
+				if (previous.Video.IsDownloading || previous == Active) return;
+				Jobs.Remove(previous);
+			}
+
+			Jobs.Add(new Job(video, path!, quality));
+			video.DownloadProgress = 0;
+			video.ErrorMessage = null;
+			video.DownloadState = DownloadState.Queued;
+			Notify(video);
+			if (!_running)
+			{
+				_running = true;
+				CoroutineStarter.Instance.StartCoroutine(ProcessQueue());
+			}
+		}
+
+		internal void Forget(VideoConfig video)
+		{
+			CancelDownload(video);
+			Jobs.RemoveAll(j => j.Video == video);
+		}
+
+		public void CancelDownload(VideoConfig video)
+		{
+			var job = Jobs.Find(j => j.Video == video);
+			if (job == null || !video.IsDownloading || job.Cancel) return;
+			job.Cancel = true;
+			if (job != Active) Finish(job);
+			else Notify(video);
+		}
+
+		internal void Stop()
+		{
+			foreach (var job in Jobs.ToArray()) CancelDownload(job.Video);
+		}
+
+		private void Notify(VideoConfig video)
+		{
+			try { DownloadProgress?.Invoke(video); }
+			catch (Exception e) { Log.Warn(e); }
+		}
+
+		private IEnumerator ProcessQueue()
+		{
+			yield return null;
+			var delay = new WaitForSecondsRealtime(0.2f);
+			try
+			{
+				while (true)
+				{
+					var next = Jobs.Find(j => j.Video.DownloadState == DownloadState.Queued);
+					if (next == null) yield break;
+					if (Paused || (PlaybackController.Instance && PlaybackController.Instance.InGameplay))
+					{
+						yield return delay;
+						continue;
+					}
+
+					Active = next;
+					var video = next.Video;
+					video.DownloadState = DownloadState.Preparing;
+					Notify(video);
+					Task? task = null;
+					try
+					{
+						if (File.Exists(next.Destination)) next.ExitCode = 0;
+						else
+						{
+							var process = CreateDownloadProcess(video, next.Quality, next.Output);
+							if (process != null) task = Task.Run(() => next.Run(process));
+						}
+					}
+					catch (Exception e) { next.Error = e.Message; }
+
+					string? lastLine = null;
+					while (task != null && !task.IsCompleted)
+					{
+						yield return delay;
+						var line = next.Line;
+						if (line == null || lastLine == line || next.Cancel) continue;
+						lastLine = line;
+						var state = video.DownloadState;
+						var progress = video.DownloadProgress;
+						ParseDownloadProgress(video, line);
+						if (state != video.DownloadState || progress != video.DownloadProgress) Notify(video);
+					}
+
+					if (task?.Exception != null) next.Error = task.Exception.GetBaseException().Message;
+					Active = null;
+					Finish(next);
+					yield return null;
+				}
+			}
+			finally { _running = false; }
+		}
+
+		private void Finish(Job job)
+		{
+			var video = job.Video;
+			video.DownloadState = job.Cancel ? DownloadState.Cancelled : DownloadState.NotDownloaded;
+			try
+			{
+				if (!job.Cancel && job.ExitCode == 0)
+				{
+					if (!File.Exists(job.Destination) && File.Exists(job.Output) && new FileInfo(job.Output).Length > 0)
+						File.Move(job.Output, job.Destination);
+					if (File.Exists(job.Destination) && new FileInfo(job.Destination).Length > 0)
+					{
+						video.DownloadProgress = 1;
+						video.DownloadState = DownloadState.Downloaded;
+					}
+				}
+			}
+			catch (Exception e) { job.Error = e.Message; }
+			if (video.DownloadState == DownloadState.NotDownloaded)
+			{
+				Log.Warn(job.Error ?? "Download did not produce a video");
+				video.ErrorMessage = job.Error == null ? "Download failed" : ShortenErrorMessage(job.Error);
+			}
+
+			job.CleanUp();
+			if (!Jobs.Contains(job)) return;
+			try { DownloadFinished?.Invoke(video); }
+			catch (Exception e) { Log.Warn(e); }
+		}
+
+		private static void ParseDownloadProgress(VideoConfig video, string line)
+		{
+			var match = DownloadProgressRegex.Match(line);
 			if (!match.Success)
 			{
-				if (dataReceivedEventArgs.Data.Contains("Converting video"))
+				if (line.Contains("Converting video") || line.StartsWith("[Merger]") || line.StartsWith("[VideoConvertor]"))
 				{
 					video.DownloadState = DownloadState.Converting;
 				}
-				else if (dataReceivedEventArgs.Data.Contains("[download]"))
+				else if (line.Contains("[download]"))
 				{
-					if (dataReceivedEventArgs.Data.EndsWith(".mp4"))
+					if (line.EndsWith(".mp4"))
 					{
 						video.DownloadState = DownloadState.DownloadingVideo;
 					}
-					else if (dataReceivedEventArgs.Data.EndsWith(".m4a"))
+					else if (line.EndsWith(".m4a"))
 					{
 						video.DownloadState = DownloadState.DownloadingAudio;
 					}
@@ -194,46 +271,20 @@ namespace BeatSaberCinema
 				return;
 			}
 
-			var ci = (CultureInfo) CultureInfo.CurrentCulture.Clone();
-			ci.NumberFormat.NumberDecimalSeparator = ".";
-
-			video.DownloadProgress =
-				float.Parse(match.Groups["percentage"].Value, ci) / 100;
+			if (float.TryParse(match.Groups["percentage"].Value, NumberStyles.AllowDecimalPoint,
+				CultureInfo.InvariantCulture, out var percent))
+			{
+				if (video.DownloadState == DownloadState.Preparing) video.DownloadState = DownloadState.Downloading;
+				video.DownloadProgress = Math.Min(1f, percent / 100f);
+			}
 		}
 
-		private IEnumerator WaitForDownloadToFinishCoroutine(VideoConfig video)
-		{
-			var timeout = new Timeout(3);
-			yield return new WaitUntil(() => timeout.HasTimedOut || File.Exists(video.VideoPath));
-
-			DownloadFinished?.Invoke(video);
-		}
-
-		private Process? CreateDownloadProcess(VideoConfig video, VideoQuality.Mode quality)
+		private Process? CreateDownloadProcess(VideoConfig video, VideoQuality.Mode quality, string output)
 		{
 			if (video.LevelDir == null || video.VideoPath == null)
 			{
 				Log.Error("LevelDir was null during download");
 				return null;
-			}
-
-			var success = _downloadProcesses.TryGetValue(video, out _);
-			if (success)
-			{
-				Log.Warn("Existing process not cleaned up yet. Cancelling download attempt.");
-				return null;
-			}
-
-			var path = Path.GetDirectoryName(video.VideoPath);
-			if (video.VideoPath != null && path != null && !Directory.Exists(path))
-			{
-				Log.Debug("Creating folder: "+path);
-				//Needed for OST/WIP videos
-				Directory.CreateDirectory(path);
-			}
-			else
-			{
-				Log.Debug("Folder already exists: "+path);
 			}
 
 			string videoUrl;
@@ -262,34 +313,18 @@ namespace BeatSaberCinema
 			var videoFormat = VideoQuality.ToYoutubeDLFormat(video, quality);
 			videoFormat = videoFormat.Length > 0 ? $" -f \"{videoFormat}\"" : "";
 
-			var downloadProcessArguments = videoUrl +
+			if (videoUrl.IndexOfAny(new[] { '"', '\r', '\n' }) >= 0 || !Uri.TryCreate(videoUrl, UriKind.Absolute, out _)) return null;
+			var downloadProcessArguments = $"\"{videoUrl}\" --newline --progress-delta 0.2" +
 			                               videoFormat +
 			                               " --no-cache-dir" + // Don't use temp storage
-			                               $" -o \"{video.VideoPath}\"" +
+			                               $" -o \"{output.Replace("%", "%%")}\"" +
 			                               " --no-playlist" + // Don't download playlists, only the first video
 			                               " --no-part" + // Don't store download in parts, write directly to file
 			                               " --recode-video mp4" + //Re-encode to mp4 (will be skipped most of the time, since it's already in an mp4 container)
 			                               " --no-mtime" + //Video last modified will be when it was downloaded, not when it was uploaded to youtube
 			                               " --socket-timeout 10"; //Retry if no response in 10 seconds Note: Not if download takes more than 10 seconds but if the time between any 2 messages from the server is 10 seconds
 
-			var process = CreateProcess(downloadProcessArguments, video.LevelDir);
-			_downloadProcesses.TryAdd(video, process);
-			return process;
-		}
-
-		public void CancelDownload(VideoConfig video)
-		{
-			Log.Debug("Cancelling download");
-			video.DownloadState = DownloadState.Cancelled;
-			DownloadProgress?.Invoke(video);
-
-			var success = _downloadProcesses.TryGetValue(video, out var process);
-			if (success)
-			{
-				DisposeProcess(process);
-			}
-
-			VideoLoader.DeleteVideo(video);
+			return CreateProcess(downloadProcessArguments, video.LevelDir);
 		}
 
 		private bool UrlInWhitelist(string url)

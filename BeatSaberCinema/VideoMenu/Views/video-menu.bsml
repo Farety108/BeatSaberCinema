@@ -3,7 +3,10 @@
     <bg id='no-video-bg' height='30' vertical-fit='PreferredSize'>
         <vertical align='Center' vertical-fit='PreferredSize' child-expand-height='false'>
             <text id='no-video-text' align='Center' text="No video configured"></text>
-			<button id='search-button' text='Search' on-click='on-search-action'/>
+			<horizontal align="Center">
+				<button id='search-button' text='Search' on-click='on-search-action'/>
+				<button text="Downloads" on-click="queue-open"/>
+			</horizontal>
         </vertical>
     </bg>
     <bg id='video-details'>
@@ -40,6 +43,7 @@
 				</vertical>
 				<horizontal align="Center">
 					<button id='preview-button' hover-hint='Left ear is the video, right ear is the map' text='Preview' on-click='on-preview-action'/>
+					<button text="Downloads" on-click="queue-open"/>
 					<button text="Map Settings" on-click="map-open"/>
 					<button text="Diagnostics" on-click="report-open"/>
 				</horizontal>
@@ -47,6 +51,25 @@
         </vertical>
     </bg>
 
+	<modal id="queue-panel" show-event="queue-show" hide-event="queue-hide" size-delta-x="110" size-delta-y="60" click-off-closes="true">
+		<vertical align="Center" spacing="1">
+			<text text="Download Manager" align="Center" font-size="4"/>
+			<text id="queue-summary" text="Idle" align="Center" font-size="3"/>
+			<text id="queue-title" text="No downloads" align="Center" font-size="3.5" overflow-mode="Ellipsis" pref-width="96" pref-height="6"/>
+			<text id="queue-status" text="Ready" align="Center" font-size="3"/>
+			<horizontal align="Center">
+				<button text="Prev" on-click="queue-prev"/>
+				<button text="Next" on-click="queue-next"/>
+				<button id="queue-cancel" text="Cancel" on-click="queue-cancel-action"/>
+				<button id="queue-retry" text="Retry" on-click="queue-retry-action"/>
+			</horizontal>
+			<horizontal align="Center">
+				<button id="queue-pause" text="Pause queue" on-click="queue-pause-action" hover-hint="The current download finishes. Waiting downloads stay in the queue."/>
+				<button text="Clear history" on-click="queue-clear" hover-hint="Keeps video files and unfinished jobs."/>
+				<button text="Done" click-event="queue-hide"/>
+			</horizontal>
+		</vertical>
+	</modal>
 	<modal id="map-panel" show-event="map-show" hide-event="map-hide" size-delta-x="110" size-delta-y="58" click-off-closes="true">
 		<vertical align="Center" spacing="1">
 			<text text="Per-Map Settings" align="Center" font-size="4"/>

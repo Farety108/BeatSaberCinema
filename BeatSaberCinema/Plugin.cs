@@ -96,6 +96,7 @@ namespace BeatSaberCinema
 		public void OnDisable()
 		{
 			Enabled = false;
+			VideoMenu.StopDownloads();
 			Loader.SongsLoadedEvent -= ClearStageCache;
 			CinemaStageDetector.Clear();
 			BSEvents.lateMenuSceneLoadedFresh -= OnMenuSceneLoadedFresh;
