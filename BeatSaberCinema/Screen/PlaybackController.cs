@@ -15,6 +15,8 @@ namespace BeatSaberCinema
 	{
 		public enum Scene { SoloGameplay, MultiplayerGameplay, Menu, Other }
 		private Scene _activeScene = Scene.Other;
+		private float _stageCheckAt;
+		internal bool InSolo => _activeScene == Scene.SoloGameplay;
 
 		public static PlaybackController Instance { get; private set; } = null!;
 		internal LightController LightController { get; set; } = null!;
@@ -177,7 +179,7 @@ namespace BeatSaberCinema
 				time = referenceTime ?? _activeAudioSource.time;
 			}
 			var speed = playbackSpeed ?? VideoConfig.PlaybackSpeed;
-			return (time * speed) + (VideoConfig.offset / 1000f);
+			return (time * speed) + (VideoConfig.EffectiveOffset / 1000f);
 		}
 
 		public void ResyncVideo(float? referenceTime = null, float? playbackSpeed = null)
@@ -239,6 +241,8 @@ namespace BeatSaberCinema
 				return;
 			}
 
+			if (_activeScene == Scene.SoloGameplay) PlaybackDiagnostics.Sample(error);
+
 			if (frame % 120 == 0)
 			{
 				Log.Debug("Frame: " + frame + " - Player: " + Util.FormatFloat((float) playerTime) + " - AudioSource: " +
@@ -284,6 +288,16 @@ namespace BeatSaberCinema
 
 		private void Update()
 		{
+			if (_stageCheckAt > 0 && Time.time >= _stageCheckAt)
+			{
+				_stageCheckAt = 0;
+				if (InSolo && Plugin.Enabled && VideoConfig != null)
+				{
+					try { EnvironmentController.CheckStage(VideoConfig); }
+					catch (Exception e) { Log.Warn(e); }
+				}
+			}
+
 			//This is triggered when the level failed
 			if (VideoPlayer.IsPlaying && _timeSyncController != null && _activeAudioSource != null && _timeSyncController.forcedNoAudioSync)
 			{
@@ -338,7 +352,7 @@ namespace BeatSaberCinema
 
 				//Start the preview at the point the video kicks in
 				var startTime = 0f;
-				if (VideoConfig.offset < 0)
+				if (VideoConfig.EffectiveOffset < 0)
 				{
 					startTime = -VideoConfig.GetOffsetInSec();
 				}
@@ -406,6 +420,7 @@ namespace BeatSaberCinema
 		private void OnMenuSceneLoaded()
 		{
 			Log.Debug("MenuSceneLoaded");
+			_stageCheckAt = 0;
 			_activeScene = Scene.Menu;
 			VideoPlayer.Hide();
 			StopAllCoroutines();
@@ -451,6 +466,7 @@ namespace BeatSaberCinema
 		{
 			var previousVideoPath = VideoConfig?.VideoPath;
 			VideoConfig = config;
+			if (config != null) config.Options = MapOverrides.Read(_currentLevel?.levelID);
 
 			if (config == null)
 			{
@@ -537,6 +553,7 @@ namespace BeatSaberCinema
 
 			_currentLevel = level;
 			VideoConfig = config;
+			if (config != null) config.Options = MapOverrides.Read(_currentLevel?.levelID);
 			Log.Debug($"Selected Level: {level?.levelID ?? "null"}");
 
 			if (VideoConfig == null)
@@ -639,6 +656,7 @@ namespace BeatSaberCinema
 
 		public void GameSceneLoaded()
 		{
+			_stageCheckAt = 0;
 			StopAllCoroutines();
 			Log.Debug("GameSceneLoaded");
 
@@ -704,6 +722,7 @@ namespace BeatSaberCinema
 			SetAudioSourcePanning(0);
 			VideoPlayer.Mute();
 			StartCoroutine(PlayVideoAfterAudioSourceCoroutine(false));
+			if (_activeScene == Scene.SoloGameplay && !Util.IsInEditor()) _stageCheckAt = Time.time + 1f;
 			SceneChanged();
 		}
 

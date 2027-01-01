@@ -440,6 +440,7 @@ namespace BeatSaberCinema
 				return;
 			}
 
+			if (PlaybackController.Instance.InSolo) PlaybackDiagnostics.PlaybackFailed = true;
 			Log.Error("Video player error: " + message);
 			PlaybackController.Instance.StopPlayback();
 			var config = PlaybackController.Instance.VideoConfig;
