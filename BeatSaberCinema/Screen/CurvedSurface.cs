@@ -21,6 +21,9 @@ namespace BeatSaberCinema
 		private const int SUBSURFACE_COUNT_MIN= 1;
 		private const int SUBSURFACE_COUNT_MAX= 512;
 
+		[NonSerialized] private Mesh? _mesh;
+		[NonSerialized] private MeshData? _surface;
+		private bool _meshYAxis;
 		private float _radius;
 		private float _distance;
 		public float Distance
@@ -86,7 +89,8 @@ namespace BeatSaberCinema
 
 		private void Update()
 		{
-			var distance = Vector3.Distance(transform.position, Vector3.zero);
+			if (_curvatureDegreesFixed.HasValue || !SettingsStore.Instance.CurvedScreen || _subsurfaceCount == 0) return;
+			var distance = transform.position.magnitude;
 			if (Math.Abs(_distance - distance) < 0.01f)
 			{
 				return;
@@ -123,50 +127,45 @@ namespace BeatSaberCinema
 
 		public void Generate()
 		{
-			var surface = CreateSurface();
-			UpdateMeshFilter(surface);
-		}
-
-		private MeshData CreateSurface()
-		{
-			var surface = new MeshData
+			if (_subsurfaceCount == 0) return;
+			if (!_mesh)
 			{
-				Vertices = new Vector3[(_subsurfaceCount + 2)*2],
-				UVs = new Vector2[(_subsurfaceCount + 2)*2],
-				Triangles = new int[_subsurfaceCount*6]
-			};
-
-			int i,j;
-			for (i = j = 0; i < _subsurfaceCount+1; i++)
-			{
-				GenerateVertexPair(surface, i);
-
-				if (i >= _subsurfaceCount)
-				{
-					continue;
-				}
-
-				ConnectVertices(surface, i, ref j);
+				_mesh = new Mesh();
+				_mesh.MarkDynamic();
+				GetComponent<MeshFilter>().sharedMesh = _mesh;
+				_surface = null;
 			}
 
-			return surface;
-		}
-
-		private void UpdateMeshFilter(MeshData surface)
-		{
-			var filter = GetComponent<MeshFilter>();
-
-			var mesh = new Mesh
+			bool rebuild = _surface == null || _surface.Triangles.Length != _subsurfaceCount * 6;
+			if (rebuild)
 			{
-				vertices = surface.Vertices,
-				triangles = surface.Triangles
-			};
+				_surface = new MeshData
+				{
+					Vertices = new Vector3[(_subsurfaceCount + 1) * 2],
+					UVs = new Vector2[(_subsurfaceCount + 1) * 2],
+					Triangles = new int[_subsurfaceCount * 6]
+				};
+				int index = 0;
+				for (int i = 0; i < _subsurfaceCount; i++) ConnectVertices(_surface, i, ref index);
+				_mesh!.Clear();
+			}
 
-			mesh.SetUVs(0, surface.UVs);
-			filter.mesh = mesh;
+			var data = _surface!;
+			bool updateUV = rebuild || _meshYAxis != _curveYAxis;
+			for (int i = 0; i <= _subsurfaceCount; i++) GenerateVertexPair(data, i, updateUV);
+			_mesh!.vertices = data.Vertices;
+			if (rebuild) _mesh.triangles = data.Triangles;
+			else _mesh.RecalculateBounds();
+			if (updateUV) _mesh.SetUVs(0, data.UVs);
+			_meshYAxis = _curveYAxis;
 		}
 
-		private void GenerateVertexPair(MeshData surface, int i)
+		private void OnDestroy()
+		{
+			if (_mesh) Destroy(_mesh);
+		}
+
+		private void GenerateVertexPair(MeshData surface, int i, bool updateUV)
 		{
 			var segmentDistance = ((float)i) / _subsurfaceCount;
 			var arcDegrees = CurvatureDegrees  * Mathf.Deg2Rad;
@@ -174,7 +173,7 @@ namespace BeatSaberCinema
 
 
 			var z = (Mathf.Cos(theta * arcDegrees) * _radius) - _radius;
-			var uv = i / (float) _subsurfaceCount;
+			var uv = segmentDistance;
 
 			if (_curveYAxis)
 			{
@@ -182,6 +181,7 @@ namespace BeatSaberCinema
 				var y = Mathf.Sin(theta * arcDegrees) * _radius;
 				surface.Vertices[i + _subsurfaceCount + 1] = new Vector3(x, y, z);
 				surface.Vertices[i] = new Vector3(-x, y, z);
+				if (!updateUV) return;
 				surface.UVs[i + _subsurfaceCount + 1] = new Vector2(1, uv);
 				surface.UVs[i] = new Vector2(0, uv);
 			}
@@ -192,6 +192,7 @@ namespace BeatSaberCinema
 				surface.Vertices[i] = new Vector3(x, y, z);
 				surface.Vertices[i + _subsurfaceCount + 1] = new Vector3(x, -y, z);
 				surface.UVs[i] = new Vector2(uv, 1);
+				if (!updateUV) return;
 				surface.UVs[i + _subsurfaceCount + 1] = new Vector2(uv, 0);
 			}
 

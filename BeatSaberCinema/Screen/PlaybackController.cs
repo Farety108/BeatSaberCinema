@@ -16,6 +16,7 @@ namespace BeatSaberCinema
 		public enum Scene { SoloGameplay, MultiplayerGameplay, Menu, Other }
 		private Scene _activeScene = Scene.Other;
 		private float _stageCheckAt;
+		internal bool InGameplay => InSolo || _activeScene == Scene.MultiplayerGameplay;
 		internal bool InSolo => _activeScene == Scene.SoloGameplay;
 
 		public static PlaybackController Instance { get; private set; } = null!;
@@ -767,18 +768,23 @@ namespace BeatSaberCinema
 					}
 					else
 					{
-						yield return new WaitUntil(() => Resources.FindObjectsOfTypeAll<AudioTimeSyncController>().Any());
+						var controllers = Resources.FindObjectsOfTypeAll<AudioTimeSyncController>();
+						while (controllers.Length == 0)
+						{
+							yield return null;
+							controllers = Resources.FindObjectsOfTypeAll<AudioTimeSyncController>();
+						}
 
 						//There can be multiple ATSC behaviors
 						if (Util.IsMultiplayer())
 						{
 							//Hierarchy: MultiplayerLocalActivePlayerController(Clone)/IsActiveObjects/GameplayCore/SongController
-							_timeSyncController = Resources.FindObjectsOfTypeAll<AudioTimeSyncController>().FirstOrDefault(atsc => atsc.transform.parent.parent.parent.name.Contains("(Clone)"));
+							_timeSyncController = controllers.FirstOrDefault(atsc => atsc.transform.parent.parent.parent.name.Contains("(Clone)"));
 						}
 						else
 						{
 							//Hierarchy: Wrapper/StandardGameplay/GameplayCore/SongController
-							_timeSyncController = Resources.FindObjectsOfTypeAll<AudioTimeSyncController>().FirstOrDefault(atsc => atsc.transform.parent.parent.name.Contains("StandardGameplay"));
+							_timeSyncController = controllers.FirstOrDefault(atsc => atsc.transform.parent.parent.name.Contains("StandardGameplay"));
 						}
 
 						if (_timeSyncController == null)
@@ -786,7 +792,7 @@ namespace BeatSaberCinema
 							Log.Warn("Could not find ATSC the usual way. Did the object hierarchy change? Current scene name is " + SceneManager.GetActiveScene().name);
 
 							//This throws an exception if we still don't find the ATSC
-							_timeSyncController = Resources.FindObjectsOfTypeAll<AudioTimeSyncController>().Last();
+							_timeSyncController = controllers.Last();
 							Log.Warn("Selected ATSC: " + _timeSyncController.name);
 						}
 

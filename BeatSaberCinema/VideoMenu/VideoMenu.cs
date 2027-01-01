@@ -62,7 +62,8 @@ namespace BeatSaberCinema
 		private int _selectedCell;
 		private string _searchText = "";
 		private string? _thumbnailURL;
-		private readonly DownloadController _downloadController = new DownloadController();
+		private static readonly DownloadController _downloadController = new DownloadController();
+		internal static void StopDownloads() => _downloadController.Stop();
 		private readonly SearchController _searchController = new SearchController();
 		private readonly List<YTResult> _searchResults = new List<YTResult>();
 
@@ -147,6 +148,14 @@ namespace BeatSaberCinema
 		{
 			Log.Debug("Removing tab");
 			GameplaySetup.Instance.RemoveTab("Cinema");
+			if (Instance != null)
+			{
+				_downloadController.DownloadProgress -= Instance.OnDownloadProgress;
+				_downloadController.DownloadFinished -= Instance.OnDownloadFinished;
+				VideoLoader.ConfigChanged -= Instance.OnConfigChanged;
+				Events.LevelSelected -= Instance.OnLevelSelected;
+				Events.DifficultySelected -= Instance.OnDifficultySelected;
+			}
 			Instance = null;
 		}
 
@@ -181,6 +190,8 @@ namespace BeatSaberCinema
 
 		private void OnDownloadProgress(VideoConfig videoConfig)
 		{
+			if (_videoMenuActive && _queueSummary && _queueSummary.gameObject.activeInHierarchy) RefreshDownloads();
+			if (!_root || PlaybackController.Instance.InGameplay) return;
 			UpdateStatusText(videoConfig);
 			SetupLevelDetailView(videoConfig);
 		}
@@ -212,6 +223,7 @@ namespace BeatSaberCinema
 			switch (_currentVideo.DownloadState)
 			{
 				case DownloadState.Converting:
+				case DownloadState.Queued:
 				case DownloadState.Preparing:
 				case DownloadState.Downloading:
 				case DownloadState.DownloadingVideo:
@@ -342,9 +354,10 @@ namespace BeatSaberCinema
 					}
 
 					break;
+				case DownloadState.Queued:
 				case DownloadState.Preparing:
 					_levelDetailMenu.SetActive(true);
-					_levelDetailMenu.SetText($"Preparing download...", "Cancel", Color.yellow, Color.red);
+					_levelDetailMenu.SetText(videoConfig.DownloadState == DownloadState.Queued ? "Queued" : "Preparing download...", "Cancel", Color.yellow, Color.red);
 					break;
 				case DownloadState.Downloading:
 					_levelDetailMenu.SetActive(true);
@@ -381,7 +394,7 @@ namespace BeatSaberCinema
 					break;
 				case DownloadState.Cancelled:
 					_levelDetailMenu.SetActive(true);
-					_levelDetailMenu.SetText("Cancelling...", "Download Video", Color.red, Color.green);
+					_levelDetailMenu.SetText("Cancelled", "Download Video", Color.red, Color.green);
 					break;
 				default:
 					throw new ArgumentOutOfRangeException();
@@ -401,8 +414,9 @@ namespace BeatSaberCinema
 					_videoStatusText.text = "Downloaded";
 					_videoStatusText.color = Color.green;
 					break;
+				case DownloadState.Queued:
 				case DownloadState.Preparing:
-					_videoStatusText.text = $"Preparing download...";
+					_videoStatusText.text = videoConfig.DownloadState == DownloadState.Queued ? "Queued" : "Preparing download...";
 					_videoStatusText.color = Color.yellow;
 					_previewButton.interactable = false;
 					break;
@@ -432,7 +446,7 @@ namespace BeatSaberCinema
 					_previewButton.interactable = false;
 					break;
 				case DownloadState.Cancelled:
-					_videoStatusText.text = "Cancelling...";
+					_videoStatusText.text = "Cancelled";
 					_videoStatusText.color = Color.red;
 					_previewButton.interactable = false;
 					break;
@@ -764,14 +778,116 @@ namespace BeatSaberCinema
 			_searchResultsLoadingText.gameObject.SetActive(false);
 		}
 
+		[UIComponent("queue-summary")] private readonly TextMeshProUGUI _queueSummary = null!;
+		[UIComponent("queue-title")] private readonly TextMeshProUGUI _queueTitle = null!;
+		[UIComponent("queue-status")] private readonly TextMeshProUGUI _queueStatus = null!;
+		[UIComponent("queue-pause")] private readonly TextMeshProUGUI _pauseText = null!;
+		[UIComponent("queue-cancel")] private readonly Button _cancelJob = null!;
+		[UIComponent("queue-retry")] private readonly Button _retryJob = null!;
+		private int _jobIndex;
+		private DownloadController.Job? SelectedJob =>
+			_jobIndex >= 0 && _jobIndex < _downloadController.Jobs.Count ? _downloadController.Jobs[_jobIndex] : null;
+
+		[UIAction("queue-open")]
+		private void OpenDownloads()
+		{
+			var index = _downloadController.Jobs.FindIndex(j => j.Video.IsDownloading);
+			_jobIndex = index < 0 ? _downloadController.Jobs.Count - 1 : index;
+			RefreshDownloads();
+			_bsmlParserParams.EmitEvent("queue-show");
+		}
+
+		private void RefreshDownloads()
+		{
+			if (!_queueSummary || !_queueTitle || !_queueStatus || !_cancelJob || !_retryJob || !_pauseText) return;
+			var jobs = _downloadController.Jobs;
+			_jobIndex = Math.Max(0, Math.Min(_jobIndex, jobs.Count - 1));
+			var selected = SelectedJob;
+			var video = selected?.Video;
+			int waiting = 0, done = 0, failed = 0;
+			foreach (var j in jobs)
+			{
+				if (j.Video.DownloadState == DownloadState.Queued) waiting++;
+				if (j.Video.DownloadState == DownloadState.Downloaded) done++;
+				if (j.Video.DownloadState == DownloadState.NotDownloaded) failed++;
+			}
+
+			_queueSummary.text = $"{(_downloadController.Paused ? "Queue paused" : _downloadController.Active != null ? "Running" : "Idle")}    Waiting {waiting}    Done {done}    Failed {failed}";
+			_queueTitle.richText = false;
+			_queueTitle.text = video == null ? "No downloads this session" :
+				$"{_jobIndex + 1}/{jobs.Count}   {video.title ?? video.videoID ?? "Video"}";
+			_queueStatus.text = video == null ? "Use Download on a map to add a video" :
+				video.ErrorMessage ?? (selected!.Cancel && video.IsDownloading ? "Cancelling..." :
+				$"{video.DownloadState}   {video.DownloadProgress:P0}   {VideoQuality.ToName(selected.Quality)}");
+			_cancelJob.interactable = video?.IsDownloading == true && !selected!.Cancel;
+			_retryJob.interactable = video?.DownloadState == DownloadState.NotDownloaded || video?.DownloadState == DownloadState.Cancelled;
+			_pauseText.text = _downloadController.Paused ? "Resume queue" : "Pause queue";
+		}
+
+		private void StepJob(int step)
+		{
+			int count = _downloadController.Jobs.Count;
+			if (count > 0) _jobIndex = (_jobIndex + count + step) % count;
+			RefreshDownloads();
+		}
+
+		[UIAction("queue-prev")] private void PreviousJob() => StepJob(-1);
+		[UIAction("queue-next")] private void NextJob() => StepJob(1);
+
+		[UIAction("queue-pause-action")]
+		private void PauseQueue()
+		{
+			_downloadController.Paused = !_downloadController.Paused;
+			RefreshDownloads();
+		}
+
+		[UIAction("queue-cancel-action")]
+		private void CancelJob()
+		{
+			if (SelectedJob != null) _downloadController.CancelDownload(SelectedJob.Video);
+		}
+
+		[UIAction("queue-retry-action")]
+		private void RetryJob()
+		{
+			var job = SelectedJob;
+			if (job == null || job.Video.IsDownloading || job.Video.DownloadState == DownloadState.Downloaded) return;
+			_downloadController.StartDownload(job.Video, job.Quality);
+			_jobIndex = _downloadController.Jobs.Count - 1;
+			if (job.Video == _currentVideo) SetupVideoDetails();
+			RefreshDownloads();
+		}
+
+		[UIAction("queue-clear")]
+		private void ClearHistory()
+		{
+			_downloadController.Jobs.RemoveAll(j => !j.Video.IsDownloading);
+			RefreshDownloads();
+		}
+
+		private IEnumerator RefreshAfterPlay(VideoConfig video)
+		{
+			while (Instance == this && PlaybackController.Instance && PlaybackController.Instance.InGameplay)
+				yield return null;
+			if (Instance == this && PlaybackController.Instance && video == _currentVideo && !video.IsDownloading)
+				OnDownloadFinished(video);
+		}
+
 		private void OnDownloadFinished(VideoConfig video)
 		{
+			if (!_root) return;
+			if (PlaybackController.Instance.InGameplay)
+			{
+				if (_currentVideo == video) CoroutineStarter.Instance.StartCoroutine(RefreshAfterPlay(video));
+				return;
+			}
+			RefreshDownloads();
 			if (_currentVideo != video)
 			{
 				return;
 			}
 
-			if (video.ErrorMessage != null)
+			if (video.DownloadState != DownloadState.Downloaded)
 			{
 				SetupVideoDetails();
 				return;
@@ -816,6 +932,8 @@ namespace BeatSaberCinema
 
 			switch (_currentVideo.DownloadState)
 			{
+				case DownloadState.Converting:
+				case DownloadState.Queued:
 				case DownloadState.Preparing:
 				case DownloadState.Downloading:
 				case DownloadState.DownloadingAudio:
@@ -831,6 +949,7 @@ namespace BeatSaberCinema
 					VideoLoader.AddConfigToCache(_currentVideo, _currentLevel!);
 					break;
 				default:
+					_downloadController.Forget(_currentVideo);
 					VideoLoader.DeleteVideo(_currentVideo);
 					PlaybackController.Instance.VideoPlayer.Stop();
 					PlaybackController.Instance.VideoPlayer.Player.url = null;
@@ -858,10 +977,7 @@ namespace BeatSaberCinema
 			PlaybackController.Instance.StopPlayback();
 			PlaybackController.Instance.VideoPlayer.Hide();
 
-			if (_currentVideo.IsDownloading)
-			{
-				_downloadController.CancelDownload(_currentVideo);
-			}
+			_downloadController.Forget(_currentVideo);
 
 			VideoLoader.DeleteVideo(_currentVideo);
 			var success = VideoLoader.DeleteConfig(_currentVideo, _currentLevel);
