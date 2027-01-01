@@ -29,6 +29,11 @@ namespace BeatSaberCinema
 		public bool? configByMapper;
 		public bool? bundledConfig;
 		[JsonIgnore, NonSerialized] internal bool UseFrontScreen;
+		[JsonIgnore, NonSerialized] internal MapOptions Options = new MapOptions();
+		[JsonIgnore, NonSerialized] internal bool InspectStage;
+		[JsonIgnore, NonSerialized] internal bool ExpectCopies;
+		[JsonIgnore, NonSerialized] internal bool AnimatedSource;
+		[JsonIgnore] internal int EffectiveOffset => Options.OffsetMs ?? offset;
 		[JsonIgnore] public bool IsOfficialConfig => configByMapper is true;
 
 		public bool? transparency;
@@ -189,7 +194,7 @@ namespace BeatSaberCinema
 
 		public float GetOffsetInSec()
 		{
-			return offset / 1000f;
+			return EffectiveOffset / 1000f;
 		}
 
 		public DownloadState UpdateDownloadState()

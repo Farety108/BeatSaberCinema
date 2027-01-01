@@ -44,31 +44,10 @@ namespace BeatSaberCinema
 		[UIComponent("delete-video-button")] private readonly TextMeshProUGUI _deleteVideoButtonText = null!;
 		[UIComponent("download-button")] private readonly Button _downloadButton = null!;
 		[UIObject("offset-controls")] private readonly GameObject _offsetControls = null!;
-		[UIObject("customize-offset-toggle")] private readonly GameObject _customizeOffsetToggle = null!;
 		[UIParams] private readonly BSMLParserParams _bsmlParserParams = null!;
 
 		private Coroutine? _searchLoadingCoroutine;
 		private Coroutine? _updateSearchResultsCoroutine;
-
-		[UIValue("customize-offset")]
-		public bool CustomizeOffset
-		{
-			get => _currentVideo != null && (!_currentVideo.IsOfficialConfig || _currentVideo.userSettings?.customOffset == true || _currentVideo.IsWIPLevel);
-			set
-			{
-				if (_currentVideo == null || !value)
-				{
-					return;
-				}
-
-				_currentVideo.userSettings ??= new VideoConfig.UserSettings();
-				_currentVideo.userSettings.customOffset = true;
-				_currentVideo.userSettings.originalOffset = _currentVideo.offset;
-				_currentVideo.NeedsToSave = true;
-				_customizeOffsetToggle.SetActive(false);
-				_offsetControls.SetActive(true);
-			}
-		}
 
 		private VideoMenuStatus _menuStatus = null!;
 		private LevelDetailViewController? _levelDetailMenu;
@@ -324,22 +303,11 @@ namespace BeatSaberCinema
 			_videoAuthorText.text = "Author: " + Util.FilterEmoji(_currentVideo.author ?? "Unknown Author");
 			_videoDurationText.text = "Duration: " + Util.SecondsToString(_currentVideo.duration);
 
-			_videoOffsetText.text = $"{_currentVideo.offset:n0}" + " ms";
+			_videoOffsetText.text = $"{_currentVideo.EffectiveOffset:n0}" + " ms";
 			SetThumbnail(_currentVideo.videoID != null ? $"https://i.ytimg.com/vi/{_currentVideo.videoID}/hqdefault.jpg" : null);
 
 			UpdateStatusText(_currentVideo);
-			if (CustomizeOffset)
-			{
-				_customizeOffsetToggle.SetActive(false);
-				_offsetControls.SetActive(true);
-			}
-			else
-			{
-				_customizeOffsetToggle.SetActive(true);
-				_offsetControls.SetActive(false);
-			}
-
-			_bsmlParserParams.EmitEvent("update-customize-offset");
+			_offsetControls.SetActive(true);
 		}
 
 		public void SetupLevelDetailView(VideoConfig videoConfig)
@@ -526,6 +494,7 @@ namespace BeatSaberCinema
 				VideoLoader.SaveVideoConfig(_currentVideo);
 			}
 
+			_currentLevel = null;
 			_currentVideo = VideoLoader.GetConfigForEditorLevel(beatmapData, originalPath);
 			VideoLoader.SetupFileSystemWatcher(originalPath);
 			PlaybackController.Instance.SetSelectedLevel(null, _currentVideo);
@@ -602,6 +571,7 @@ namespace BeatSaberCinema
 		public void OnConfigChanged(VideoConfig? config)
 		{
 			_currentVideo = config;
+			if (config != null) config.Options = MapOverrides.Read(_currentLevel?.levelID);
 			SetupVideoDetails();
 		}
 
@@ -638,17 +608,96 @@ namespace BeatSaberCinema
 			}
 		}
 
-		private void ApplyOffset(int offset)
+		[UIComponent("map-info")] private readonly TextMeshProUGUI _mapInfo = null!;
+		[UIComponent("map-axis")] private readonly TextMeshProUGUI _axisInfo = null!;
+		[UIComponent("map-report")] private readonly TextMeshProUGUI _report = null!;
+		private int _axis;
+		private static readonly string[] Axes = { "X", "Y", "Z", "Height" };
+		private static readonly string[] Modes = { "Use Global Settings", "Default", "Smart Big Mirror", "Force Big Mirror" };
+		private static readonly string[] Placements = { "Use Mapper Settings", "Default Screen", "Custom Position" };
+
+		[UIAction("map-open")]
+		private void OpenMap()
 		{
-			if (_currentVideo == null)
+			if (_currentVideo == null || _currentLevel == null) return;
+			RefreshMap();
+			_bsmlParserParams.EmitEvent("map-show");
+		}
+
+		private void RefreshMap()
+		{
+			if (_currentVideo == null) return;
+			var o = _currentVideo.Options;
+			_mapInfo.text = $"Environment: {Modes[(int)o.Environment]}     Screen: {Placements[(int)o.Screen]}\n" +
+				$"X {o.X}    Y {o.Y}    Z {o.Z}    Height {o.Height} m     Offset {_currentVideo.EffectiveOffset} ms";
+			_axisInfo.text = Axes[_axis];
+			_videoOffsetText.text = $"{_currentVideo.EffectiveOffset:n0} ms";
+		}
+
+		private void ChangeMap(Action<MapOptions>? change)
+		{
+			if (_currentVideo == null || _currentLevel == null) return;
+			var video = _currentVideo;
+			var before = video.EffectiveOffset;
+			var options = change == null ? new MapOptions() : video.Options.Copy();
+			change?.Invoke(options);
+			if (change == null && video.userSettings?.originalOffset is int original && original != video.offset)
+				options.OffsetMs = original;
+			if (!MapOverrides.Save(_currentLevel.levelID, change == null && options.OffsetMs == null ? null : options))
 			{
+				_mapInfo.text = _videoOffsetText.text = "Save failed";
 				return;
 			}
+			video.Options = options;
+			RefreshMap();
+			if (before != video.EffectiveOffset) PlaybackController.Instance.ApplyOffset(video.EffectiveOffset - before);
+		}
 
-			_currentVideo.offset += offset;
-			_videoOffsetText.text = $"{_currentVideo.offset:n0}" + " ms";
-			_currentVideo.NeedsToSave = true;
-			PlaybackController.Instance.ApplyOffset(offset);
+		[UIAction("map-mode")] private void NextMode() =>
+			ChangeMap(o => o.Environment = (MapEnvironmentMode)(((int)o.Environment + 1) % Modes.Length));
+		[UIAction("map-screen")] private void NextScreen() =>
+			ChangeMap(o => o.Screen = (ScreenMode)(((int)o.Screen + 1) % Placements.Length));
+		[UIAction("map-axis-next")] private void NextAxis() { _axis = (_axis + 1) % Axes.Length; RefreshMap(); }
+		[UIAction("map-minus")] private void Minus() => MoveScreen(-1);
+		[UIAction("map-plus")] private void Plus() => MoveScreen(1);
+		[UIAction("map-reset")] private void ResetMap() => ChangeMap(null);
+
+		private void MoveScreen(int step) => ChangeMap(o =>
+		{
+			o.Screen = ScreenMode.Custom;
+			switch (_axis)
+			{
+				case 0: o.X = Math.Max(-100, Math.Min(100, o.X + step)); break;
+				case 1: o.Y = Math.Max(-50, Math.Min(100, o.Y + step)); break;
+				case 2: o.Z = Math.Max(5, Math.Min(200, o.Z + step)); break;
+				case 3: o.Height = Math.Max(1, Math.Min(100, o.Height + step)); break;
+			}
+		});
+
+		[UIAction("report-open")]
+		private void ShowReport()
+		{
+			_report.richText = false;
+			_report.text = PlaybackDiagnostics.Summary;
+			_bsmlParserParams.EmitEvent("report-show");
+		}
+
+		[UIAction("report-export")]
+		private void ExportReport() => _report.text = PlaybackDiagnostics.Summary + "\n" + PlaybackDiagnostics.Export();
+
+		private void ApplyOffset(int offset)
+		{
+			if (_currentVideo == null) return;
+			if (_currentLevel == null)
+			{
+				_currentVideo.offset += offset;
+				_currentVideo.NeedsToSave = true;
+				_videoOffsetText.text = $"{_currentVideo.offset:n0} ms";
+				PlaybackController.Instance.ApplyOffset(offset);
+				return;
+			}
+			var value = _currentVideo.EffectiveOffset + offset;
+			ChangeMap(o => o.OffsetMs = value);
 		}
 
 		[UIAction("on-search-action")]
@@ -960,6 +1009,7 @@ namespace BeatSaberCinema
 			_searchController.StopSearch();
 			_downloadController.StartDownload(config, SettingsStore.Instance.QualityMode);
 			_currentVideo = config;
+			config.Options = MapOverrides.Read(_currentLevel.levelID);
 			SetupVideoDetails();
 		}
 

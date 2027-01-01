@@ -53,7 +53,12 @@ namespace BeatSaberCinema
 				return defaultPlacement;
 			}
 
-			if (scene == PlaybackController.Scene.SoloGameplay && config.UseFrontScreen)
+			var options = config.Options;
+			if (scene == PlaybackController.Scene.SoloGameplay && options.Screen == ScreenMode.Custom)
+				return new Placement(new Vector3(options.X, options.Y, options.Z), Vector3.zero,
+					options.Height, options.Height * aspectRatio);
+
+			if (scene == PlaybackController.Scene.SoloGameplay && (config.UseFrontScreen || options.Screen == ScreenMode.Default))
 			{
 				defaultPlacement.Width = defaultPlacement.Height * aspectRatio;
 				return defaultPlacement;
